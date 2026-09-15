@@ -108,6 +108,7 @@ import {
   RICH_INPUT_SLOT
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
+import { SendHoldChip } from './send-hold-chip'
 import { SendTargetHint } from './send-target-hint'
 import { ComposerStatusStack } from './status-stack'
 import { CodingStatusRow } from './status-stack/coding-row'
@@ -1455,6 +1456,12 @@ export function ChatBar({
               and share one left edge with it. */}
           <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')}>
             <SendTargetHint />
+            {/* The send grace window's only visible cue — rendered here, next to
+                the other composer-level pills, because a withheld send belongs
+                to THIS composer and must vanish with it. */}
+            {sendGrace.holding && (
+              <SendHoldChip label={t.composer.sendHold} onCancel={sendGrace.cancel} />
+            )}
             <ActionBadges sessionId={statusSessionId} />
             <PreparedImageRecovery
               occupied={hasText || attachments.length > 0 || busy || disabled}
