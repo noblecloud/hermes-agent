@@ -5,7 +5,7 @@ import { useI18n } from '@/i18n'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $composerSendPrefs } from '@/store/composer-send'
+import { $composerSendPrefs } from '@/store/composer-prefs'
 
 import { pickPlaceholder } from '../composer-utils'
 import { composerSendHint } from '../send-hint'
