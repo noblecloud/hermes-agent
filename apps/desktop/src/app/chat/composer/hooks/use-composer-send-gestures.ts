@@ -1,12 +1,14 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useState } from 'react'
-import type { RefObject } from 'react'
 
 import { triggerHaptic } from '@/lib/haptics'
 import { $composerSendPrefs } from '@/store/composer-prefs'
 
 import {
+  type ComposerEnterDeps,
+  composerEnterDeps,
   type ComposerEnterGestures,
+  type ComposerEnterGroups,
   type ComposerPressState,
   createComposerPressState,
   dropTrailingBreak
@@ -17,18 +19,22 @@ import { composerPlainText } from '../rich-editor'
 import { useComposerSendGrace } from './use-composer-send-grace'
 
 interface Options {
-  /** A running turn never arms the idle send: queueing and steering are deliberate acts. */
-  busy: boolean
-  /** The live editor: the payload checks below re-run against it when a timer fires. */
-  editorRef: RefObject<HTMLDivElement | null>
+  /** The send path's own values, grouped as the composer holds them. */
+  draft: ComposerEnterGroups['draft']
+  /** What locks a press: disabled, steerable, a reply paused mid-continuation. */
+  flags: ComposerEnterGroups['flags']
   /** The session a waiting send belongs to. A swap takes the window back. */
   ownerKey: string | null
+  /** The queue the idle send and the Enter path read. */
+  queue: ComposerEnterGroups['queue']
   /** Commit the draft — the same submitDraft the keystroke path calls. */
   submitDraft: () => void
 }
 
 /** The press record plus everything that acts on it (see enter-commit.ts). */
 export interface ComposerSendGestures extends ComposerEnterGestures {
+  /** Everything the Enter path may touch, read per press. */
+  enterDeps: () => ComposerEnterDeps
   /** (Re-)arm the idle deadline from the live editor. */
   armIdleSend: () => void
   cancelIdleSend: () => void
@@ -52,7 +58,11 @@ export interface ComposerSendGestures extends ComposerEnterGestures {
  * press, and the module that reads it (enter-commit.ts) receives it as an
  * argument rather than reaching for it.
  */
-export function useComposerSendGestures({ busy, editorRef, ownerKey, submitDraft }: Options): ComposerSendGestures {
+export function useComposerSendGestures({ draft, flags, ownerKey, queue, submitDraft }: Options): ComposerSendGestures {
+  // A running turn never arms the idle send: queueing and steering are deliberate acts.
+  const busy = queue.busy
+  // The live editor: the payload checks below re-run against it when a timer fires.
+  const { editorRef } = draft
   // One record per composer instance, stable across renders and mutated in place:
   // the press is never a render concern, so nothing here may paint.
   const [press] = useState<ComposerPressState>(createComposerPressState)
@@ -204,8 +214,21 @@ export function useComposerSendGestures({ busy, editorRef, ownerKey, submitDraft
     press.compositionEndedAt = Date.now()
   }, [press])
 
+  /** The press contract, built here so the composer states its values once. Read
+   *  per press: a settings change mid-gesture must not change what the repeat
+   *  arriving a few ms later means. */
+  const enterDeps = (): ComposerEnterDeps =>
+    composerEnterDeps({
+      draft,
+      flags,
+      gestures: { cancelEnterHold, commitHeldEnter, press, sendGrace },
+      prefs: $composerSendPrefs.get(),
+      queue
+    })
+
   return {
     armIdleSend,
+    enterDeps,
     cancelEnterHold,
     cancelIdleSend,
     cancelPress,

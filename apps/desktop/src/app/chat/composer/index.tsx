@@ -30,7 +30,6 @@ import { sessionCompacting } from '@/store/compaction'
 import { draftRetry } from '@/store/composer-draft-retry'
 import { browseBackward, browseForward, deriveUserHistory, isBrowsingHistory } from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
-import { $composerSendPrefs } from '@/store/composer-prefs'
 import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
@@ -64,10 +63,10 @@ import { ComposerControls } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
 import {
-  type ComposerEnterDeps,
+  composerEditorKeyUp,
+  escapeTakesBackSend,
   handleComposerEnterKeyDown,
-  isImeCommitEnter,
-  releaseComposerEnterKey
+  isImeCommitEnter
 } from './enter-commit'
 import { markActiveComposer, onComposerAttachImagesRequest } from './focus'
 import { HelpHint } from './help-hint'
@@ -78,6 +77,7 @@ import { controlsDisabled, useComposerConnection } from './hooks/use-composer-co
 import { useComposerDraft } from './hooks/use-composer-draft'
 import { useComposerDrop } from './hooks/use-composer-drop'
 import { useComposerEscCancel } from './hooks/use-composer-esc-cancel'
+import { useComposerFlush } from './hooks/use-composer-flush'
 import { useComposerMetrics } from './hooks/use-composer-metrics'
 import { useComposerPlaceholder } from './hooks/use-composer-placeholder'
 import { useComposerPopout } from './hooks/use-composer-popout'
@@ -98,7 +98,7 @@ import { useSessionStatusPresence } from './hooks/use-status-presence'
 import { shouldConvertPasteToAttachment } from './large-paste'
 import { ActionBadges } from './micro-actions'
 import { chipTypedPathOnSpace, pathifyRefs } from './path-refs'
-import { enterLocked, pausedReplyControls } from './paused-reply'
+import { pausedReplyControls } from './paused-reply'
 import { PreparedImageRecovery } from './prepared-image-recovery'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
 import { RestoredDraftNotice } from './restored-draft-notice'
@@ -473,18 +473,6 @@ export function ChatBar({
     takeDraftRetry
   })
 
-  // The send gestures — grace window, hold threshold, idle deadline — in one
-  // owner that never paints (see use-composer-send-gestures). `ownerKey` is the
-  // session whose draft a waiting send would commit: the composer stays mounted
-  // across a session swap, so the hook must know which one armed it and take the
-  // window back when that changes.
-  const gestures = useComposerSendGestures({
-    busy,
-    editorRef,
-    ownerKey: activeQueueSessionKey,
-    submitDraft
-  })
-
   // Resting / reconnecting / starting placeholder text, re-rolled only on a real
   // conversation change.
   const placeholder = useComposerPlaceholder({ disabled, profile, reconnecting, sessionId })
@@ -510,73 +498,15 @@ export function ChatBar({
     triggerLoading
   } = useComposerTrigger({ at, draftRef, editorRef, emoji, recordUndoPoint, requestMainFocus, setComposerText, slash })
 
-  // Pull the live contentEditable text into draftRef + the AUI composer state
-  // (which drives `hasComposerPayload` → the send button). Shared by the input
-  // and compositionend paths so committed IME text reaches state through either.
-  // A pending coalesced flush (rAF id). `composerPlainText` serializes the whole
-  // editor (O(n)), so running it on every event during a burst — holding a key,
-  // or holding Cmd+V into a growing editor — is O(n²) across the burst. The
-  // contentEditable DOM is the source of truth (submit + the compositionend /
-  // keydown paths re-read it synchronously), so collapsing the input/paste
-  // flushes to one per paint is lossless.
-  const flushRafRef = useRef<number | undefined>(undefined)
+  const { flushEditorToDraft, scheduleFlushEditorToDraft } = useComposerFlush(syncDraftFromEditor, refreshTrigger)
 
-  const flushEditorToDraft = (editor: HTMLDivElement, typing = false) => {
-    if (flushRafRef.current !== undefined) {
-      window.cancelAnimationFrame(flushRafRef.current)
-      flushRafRef.current = undefined
-    }
-
-    syncDraftFromEditor(typing, editor)
-
-    window.setTimeout(refreshTrigger, 0)
-  }
-
-  // Coalesce the high-frequency input/paste flushes to one per frame. Immediate
-  // paths (compositionend, Enter/keydown, submit) keep calling
-  // flushEditorToDraft directly, which cancels any pending coalesced run first.
-  const scheduleFlushEditorToDraft = (editor: HTMLDivElement) => {
-    if (flushRafRef.current !== undefined) {
-      return
-    }
-
-    flushRafRef.current = window.requestAnimationFrame(() => {
-      flushRafRef.current = undefined
-      flushEditorToDraft(editor, true)
-    })
-  }
-
-  useEffect(
-    () => () => {
-      if (flushRafRef.current !== undefined) {
-        window.cancelAnimationFrame(flushRafRef.current)
-      }
-    },
-    []
-  )
-
-  // Everything the Enter path may touch, passed explicitly: the module owns no
-  // composer state (see enter-commit.ts). The settings are read here, per press,
-  // so a change mid-gesture cannot make the repeat that arrives a few ms later
-  // mean something else.
-  const enterDeps = (): ComposerEnterDeps => ({
-    attachmentCount: attachments.length,
-    busy,
-    canSteer,
-    deliverQueuedNow,
-    disabled,
-    draftRef,
-    drainNextQueued,
-    editorRef,
-    flushEditorToDraft,
-    gestures,
-    prefs: $composerSendPrefs.get(),
-    queueDraft,
-    queueEdit,
-    queuedPrompts,
-    replyPaused,
-    setComposerText,
-    steerDraft,
+  // One non-painting owner for the grace window, hold and idle deadline; it also
+  // builds the press contract (enterDeps), so the composer states its values once.
+  const gestures = useComposerSendGestures({
+    draft: { attachmentCount: attachments.length, draftRef, editorRef, flushEditorToDraft, queueDraft, setComposerText, steerDraft, submitDraft },
+    flags: { canSteer, disabled, replyPaused },
+    ownerKey: activeQueueSessionKey,
+    queue: { busy, deliverQueuedNow, drainNextQueued, queueEdit, queuedPrompts },
     submitDraft
   })
 
@@ -756,10 +686,7 @@ export function ChatBar({
       return
     }
 
-    // The two Enter commits the flags above miss: the legacy 229 stamp, and a
-    // candidate-confirm Enter that lands just after `compositionend` with nothing
-    // on the event to say so. Only the timing can tell the second one apart, so
-    // the guard owns that policy (see isImeCommitEnter).
+    // The two IME commits the flags above miss (see isImeCommitEnter).
     if (isImeCommitEnter(event, gestures.press.compositionEndedAt, Date.now())) {
       return
     }
@@ -1021,35 +948,22 @@ export function ChatBar({
       return
     }
 
-    // A real character key. Modifiers, arrows and the like do not count: the
-    // idle send asks "did the user type this", not "did they touch the keyboard".
+    // A real character key (not a modifier or an arrow): the idle send asks
+    // whether the user typed this.
     if (event.key.length === 1 && !event.metaKey && !event.ctrlKey) {
       gestures.noteCharacterKey()
     }
 
-    // Enter owns a decision tree of its own — the IME commits above, the repeat
-    // guard, both chords, and the gesture ladder — so it lives in enter-commit.ts
-    // and prevents exactly the presses it claims. Everything else this handler
-    // owns (undo, the popover, the arrows, the chips) has already had its turn.
+    // The Enter decision tree lives in enter-commit.ts (see its module note).
     if (event.key === 'Enter') {
-      handleComposerEnterKeyDown(event, enterDeps())
+      handleComposerEnterKeyDown(event, gestures.enterDeps())
 
       return
     }
 
     if (event.key === 'Escape') {
-      // A held send owns Esc. It is the only thing on screen about to act on
-      // the user's behalf, and taking it back is the entire reason the hold
-      // exists — so it outranks the interrupt and popover meanings below.
-      if (gestures.sendGrace.holding) {
-        event.preventDefault()
-        gestures.sendGrace.cancel()
+      if (escapeTakesBackSend(event, gestures.sendGrace)) {return}
 
-        return
-      }
-
-      // A pending idle send is the same kind of promise as a held one: Esc is
-      // how you say "not yet", and it must work before the hold even starts.
       gestures.cancelIdleSend()
 
       // Editing a queued turn → Esc cancels the edit, restoring the prior draft.
@@ -1073,15 +987,7 @@ export function ChatBar({
 
   const triggerKeyUp = triggerKeyUpHandler(triggerKeyConsumedRef, refreshTrigger)
 
-  // The release half of a press: a tap that was waiting on the hold threshold
-  // still owes its send (see releaseComposerEnterKey).
-  const handleEditorKeyUp = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === 'Enter') {
-      releaseComposerEnterKey(enterDeps())
-    }
-
-    triggerKeyUp()
-  }
+  const handleEditorKeyUp = (event: KeyboardEvent<HTMLDivElement>) => composerEditorKeyUp(event, gestures.enterDeps, triggerKeyUp)
 
   const {
     dragActive,
@@ -1211,11 +1117,7 @@ export function ChatBar({
         dir={textDirection}
         onBeforeInput={handleEditorBeforeInput}
         onBlur={() => {
-          // A press in flight belongs to the editor that started it: losing
-          // focus ends the gesture, so neither the hold timer nor whatever the
-          // release was deferred to run can fire after focus has moved — and a
-          // keyup delivered elsewhere cannot revive a stale pause or commit on a
-          // later Enter.
+          // A press in flight belongs to the editor that started it.
           gestures.cancelPress()
 
           // A composition never survives focus loss (Chromium commits the

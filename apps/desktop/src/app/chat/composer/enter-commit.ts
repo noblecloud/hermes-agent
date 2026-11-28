@@ -134,6 +134,34 @@ export interface ComposerEnterDeps {
 }
 
 /**
+ * The composer's values, grouped the way the component holds them.
+ * `composerEnterDeps` folds them into the flat record above, so the call site
+ * spells out what the composer has instead of repeating this module's field
+ * order, and the Pick types make a missing field a type error.
+ */
+export interface ComposerEnterGroups {
+  draft: Pick<
+    ComposerEnterDeps,
+    | 'attachmentCount'
+    | 'draftRef'
+    | 'editorRef'
+    | 'flushEditorToDraft'
+    | 'queueDraft'
+    | 'setComposerText'
+    | 'steerDraft'
+    | 'submitDraft'
+  >
+  flags: Pick<ComposerEnterDeps, 'canSteer' | 'disabled' | 'replyPaused'>
+  gestures: ComposerEnterGestures
+  prefs: ComposerSendPrefs
+  queue: Pick<ComposerEnterDeps, 'busy' | 'deliverQueuedNow' | 'drainNextQueued' | 'queueEdit' | 'queuedPrompts'>
+}
+
+export function composerEnterDeps(groups: ComposerEnterGroups): ComposerEnterDeps {
+  return { ...groups.draft, ...groups.flags, ...groups.queue, gestures: groups.gestures, prefs: groups.prefs }
+}
+
+/**
  * Drop the break the press just inserted, so a send carries no trailing newline.
  * Nothing to drop when the press does not break the line in the first place — the
  * callers check that, because only they know what the press was asked to do.
@@ -273,6 +301,38 @@ export function releaseComposerEnterKey(deps: ComposerEnterDeps): void {
     sendGrace.cancel()
     commitIfPayload(deps)
   }
+}
+
+/**
+ * A release, after the composer's own keyup handling: a tap that was waiting on
+ * the hold threshold still owes its send (see `releaseComposerEnterKey`). The
+ * deps are built only for Enter, so an ordinary release costs nothing.
+ */
+export function composerEditorKeyUp(
+  event: KeyboardEvent<HTMLDivElement>,
+  deps: () => ComposerEnterDeps,
+  after: () => void
+): void {
+  if (event.key === 'Enter') {
+    releaseComposerEnterKey(deps())
+  }
+
+  after()
+}
+
+/**
+ * A held send owns Esc: taking it back is the entire reason the hold exists, so
+ * it outranks the interrupt and popover meanings below. Returns whether it acted.
+ */
+export function escapeTakesBackSend(event: KeyboardEvent<HTMLDivElement>, sendGrace: ComposerSendGrace): boolean {
+  if (!sendGrace.holding) {
+    return false
+  }
+
+  event.preventDefault()
+  sendGrace.cancel()
+
+  return true
 }
 
 /** A held key REPEATS, and a repeat is not a press. */
