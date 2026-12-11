@@ -1,12 +1,12 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { $composerEnterSends } from '@/store/composer-prefs'
+import { $composerEnterSends, setComposerEnterSends } from '@/store/composer-prefs'
 
 import { formatCombo } from './combo'
 import { useKeybindHint } from './use-keybind-hint'
 
-afterEach(() => act(() => $composerEnterSends.set(true)))
+afterEach(() => act(() => setComposerEnterSends(true)))
 
 describe('useKeybindHint composer Enter mode', () => {
   it('updates send and queue hints when multiline-first mode is enabled', () => {
@@ -16,7 +16,7 @@ describe('useKeybindHint composer Enter mode', () => {
     expect(send.result.current).toBe(formatCombo('enter'))
     expect(queue.result.current).toBe(formatCombo('mod+enter'))
 
-    act(() => $composerEnterSends.set(false))
+    act(() => setComposerEnterSends(false))
 
     expect(send.result.current).toBe(formatCombo('mod+enter'))
     expect(queue.result.current).toBe(formatCombo('mod+enter'))

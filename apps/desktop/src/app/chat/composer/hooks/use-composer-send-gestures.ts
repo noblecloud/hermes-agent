@@ -1,51 +1,104 @@
 import { useStore } from '@nanostores/react'
+import type { RefObject } from 'react'
 import { useCallback, useEffect, useState } from 'react'
 
 import { triggerHaptic } from '@/lib/haptics'
 import { $composerSendPrefs } from '@/store/composer-prefs'
 
-import {
-  type ComposerEnterDeps,
-  composerEnterDeps,
-  type ComposerEnterGestures,
-  type ComposerEnterGroups,
-  type ComposerPressState,
-  createComposerPressState,
-  dropTrailingBreak
-} from '../enter-commit'
+import { type ComposerPressIntent, resolveComposerPressIntent, STEER_DOUBLE_MS } from '../composer-send-policy'
 import { composerSendDelays } from '../enter-gesture'
-import { composerPlainText } from '../rich-editor'
+import { composerPlainText, renderComposerContents } from '../rich-editor'
 
 import { useComposerSendGrace } from './use-composer-send-grace'
 
+/** The press record: one per composer instance, mutated in place, never painted. */
+export interface ComposerPressState {
+  /** When the last Enter press landed, for the double-tap and steer windows. */
+  lastEnterAt: number
+  /** The hold timer a press in flight is waiting on, if any. */
+  holdTimer: number | undefined
+  /** The idle deadline, re-armed on every edit. */
+  idleTimer: number | undefined
+  /** A pause send the press deferred until the key comes up (see the policy). */
+  pending: 'pause' | null
+  /** When the last composition ended, for the IME timing guard. */
+  compositionEndedAt: number
+  /** When a character key last landed, for the pause rule. `0` = nothing typed. */
+  typedAt: number
+  /** Content arrived by paste or restore: it must be typed into before it can send itself. */
+  typedSinceContent: boolean
+}
+
+const createPressState = (): ComposerPressState => ({
+  lastEnterAt: 0,
+  holdTimer: undefined,
+  idleTimer: undefined,
+  pending: null,
+  compositionEndedAt: 0,
+  typedAt: 0,
+  typedSinceContent: false
+})
+
+export interface ResolvePressInput {
+  busy: boolean
+  /** A live turn can take a steer for this draft (text-only, not a slash command). */
+  canSteer: boolean
+  key: string
+  modKey: boolean
+  shiftKey: boolean
+}
+
+/** Drop the break the press just inserted, so a send carries no trailing newline.
+ *  Nothing to drop when the press did not break the line in the first place. */
+export function dropTrailingBreak(editorRef: RefObject<HTMLDivElement | null>): void {
+  const editor = editorRef.current
+
+  if (!editor) {
+    return
+  }
+
+  const inserted = composerPlainText(editor)
+
+  if (inserted.endsWith('\n')) {
+    renderComposerContents(editor, inserted.replace(/\n+$/, ''))
+  }
+}
+
 interface Options {
-  /** The send path's own values, grouped as the composer holds them. */
-  draft: ComposerEnterGroups['draft']
-  /** What locks a press: disabled, steerable, a reply paused mid-continuation. */
-  flags: ComposerEnterGroups['flags']
+  /** A turn is running: the idle send never arms while one does. */
+  busy: boolean
+  /** The live editor: the payload checks re-run against it when a timer fires. */
+  editorRef: RefObject<HTMLDivElement | null>
   /** The session a waiting send belongs to. A swap takes the window back. */
-  ownerKey: string | null
-  /** The queue the idle send and the Enter path read. */
-  queue: ComposerEnterGroups['queue']
+  ownerKey: null | string
   /** Commit the draft — the same submitDraft the keystroke path calls. */
   submitDraft: () => void
 }
 
-/** The press record plus everything that acts on it (see enter-commit.ts). */
-export interface ComposerSendGestures extends ComposerEnterGestures {
-  /** Everything the Enter path may touch, read per press. */
-  enterDeps: () => ComposerEnterDeps
-  /** (Re-)arm the idle deadline from the live editor. */
+export interface ComposerSendGestures {
+  /** Arm (or re-arm) the idle deadline from the live editor. */
   armIdleSend: () => void
+  cancelEnterHold: () => void
   cancelIdleSend: () => void
   /** A press in flight is over (focus left the editor): no timer, no deferred send. */
   cancelPress: () => void
+  /** The key came up after a press the pause rule deferred. */
+  commitDeferredPause: () => void
+  /** The hold fired: commit what the long press has been holding. */
+  commitHeldEnter: () => void
   /** A real character key landed: the idle send may count this draft as typed. */
   noteCharacterKey: () => void
   /** A composition ended just now (see the IME timing guard). */
   noteCompositionEnd: () => void
   /** The editor changed: stamp the typing pause, take back a held send, re-arm the idle deadline. */
   noteEditorInput: (empty: boolean) => void
+  press: ComposerPressState
+  /**
+   * Resolve one Enter press and stamp it. Reads the prefs per press, so a settings
+   * change mid-gesture cannot change what the repeat arriving a few ms later means.
+   */
+  resolvePress: (input: ResolvePressInput) => ComposerPressIntent
+  sendGrace: ReturnType<typeof useComposerSendGrace>
 }
 
 /**
@@ -53,19 +106,16 @@ export interface ComposerSendGestures extends ComposerEnterGestures {
  * threshold and the idle deadline.
  *
  * One owner for state that must never paint: every timer here decides a send, and
- * a render on the way through would let a stale closure decide instead. The
- * record is per composer instance, so two composers (main + tile) never share a
- * press, and the module that reads it (enter-commit.ts) receives it as an
- * argument rather than reaching for it.
+ * a render on the way through would let a stale closure decide instead. The record
+ * is per composer instance, so two composers (main + tile) never share a press.
+ *
+ * What a press MEANS is not decided here — `composer-send-policy.ts` answers that
+ * against the shipped Enter mode; this owns only the clocks and the windows.
  */
-export function useComposerSendGestures({ draft, flags, ownerKey, queue, submitDraft }: Options): ComposerSendGestures {
-  // A running turn never arms the idle send: queueing and steering are deliberate acts.
-  const busy = queue.busy
-  // The live editor: the payload checks below re-run against it when a timer fires.
-  const { editorRef } = draft
+export function useComposerSendGestures({ busy, editorRef, ownerKey, submitDraft }: Options): ComposerSendGestures {
   // One record per composer instance, stable across renders and mutated in place:
   // the press is never a render concern, so nothing here may paint.
-  const [press] = useState<ComposerPressState>(createComposerPressState)
+  const [press] = useState<ComposerPressState>(createPressState)
 
   // The send settings, mirrored from the gateway config: only the grace window's
   // length is a render concern here — every other read happens at press time.
@@ -214,29 +264,92 @@ export function useComposerSendGestures({ draft, flags, ownerKey, queue, submitD
     press.compositionEndedAt = Date.now()
   }, [press])
 
-  /** The press contract, built here so the composer states its values once. Read
-   *  per press: a settings change mid-gesture must not change what the repeat
-   *  arriving a few ms later means. */
-  const enterDeps = (): ComposerEnterDeps =>
-    composerEnterDeps({
-      draft,
-      flags,
-      gestures: { cancelEnterHold, commitHeldEnter, press, sendGrace },
-      prefs: $composerSendPrefs.get(),
-      queue
-    })
+  /**
+   * Resolve one Enter press.
+   *
+   * The windows are stamped here because only this module owns the clock: the
+   * policy is pure and asks "was this inside the window of the previous press",
+   * which cannot be answered without the press that came before it.
+   */
+  const resolvePress = useCallback(
+    ({ busy: turnBusy, canSteer, key, modKey, shiftKey }: ResolvePressInput): ComposerPressIntent => {
+      const prefs = $composerSendPrefs.get()
+      const now = Date.now()
+
+      const intent = resolveComposerPressIntent({
+        busy: turnBusy,
+        canSteer,
+        graceHolding: sendGrace.holding,
+        key,
+        lastEnterAt: press.lastEnterAt,
+        modKey,
+        now,
+        prefs,
+        shiftKey,
+        typedAt: press.typedAt
+      })
+
+      if (key !== 'Enter') {
+        return intent
+      }
+
+      // A completed steer pair clears the stamp, so the next press arms a new pair;
+      // the first press of a pair keeps its own window.
+      press.lastEnterAt = intent === 'steer' ? 0 : now
+
+      // A press that can still become a hold must not have sent already: the hold
+      // timer runs for a bare Enter whose gate is on, and the release cancels it.
+      cancelEnterHold()
+
+      if (prefs.sendOnHold && !prefs.enterSends && !modKey && !shiftKey) {
+        press.holdTimer = window.setTimeout(() => {
+          press.holdTimer = undefined
+          commitHeldEnter()
+        }, prefs.holdMs)
+      }
+
+      press.pending = intent === 'deferPause' ? 'pause' : null
+
+      return intent
+    },
+    [cancelEnterHold, commitHeldEnter, press, sendGrace]
+  )
+
+  /** The key came up. A press the pause rule deferred commits now: it can no
+   *  longer become a hold, so nothing else was going to send it. */
+  const commitDeferredPause = useCallback(() => {
+    cancelEnterHold()
+
+    if (press.pending !== 'pause') {
+      return
+    }
+
+    press.pending = null
+
+    if (composerSendDelays('pause', $composerSendPrefs.get().sendGraceFor) && sendGrace.hold()) {
+      triggerHaptic('submit')
+
+      return
+    }
+
+    submitDraft()
+  }, [cancelEnterHold, press, sendGrace, submitDraft])
 
   return {
     armIdleSend,
-    enterDeps,
     cancelEnterHold,
     cancelIdleSend,
     cancelPress,
+    commitDeferredPause,
     commitHeldEnter,
     noteCharacterKey,
     noteCompositionEnd,
     noteEditorInput,
     press,
+    resolvePress,
     sendGrace
   }
 }
+
+/** The steer chord's window, re-exported so callers and tests share one number. */
+export { STEER_DOUBLE_MS }

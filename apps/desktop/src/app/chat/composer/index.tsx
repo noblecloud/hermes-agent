@@ -22,7 +22,7 @@ import { sessionCompacting } from '@/store/compaction'
 import { draftRetry } from '@/store/composer-draft-retry'
 import { browseBackward, browseForward, deriveUserHistory, isBrowsingHistory } from '@/store/composer-input-history'
 import { POPOUT_WIDTH_REM } from '@/store/composer-popout'
-import { $composerEnterSends } from '@/store/composer-prefs'
+import { $composerEnterSends, $composerSendPrefs } from '@/store/composer-prefs'
 import { parkQueuedPrompts } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
 import { $chatOnboardingSolo } from '@/store/onboarding-intro'
@@ -53,7 +53,8 @@ import { COMPOSER_AREAS } from './contrib'
 import { ComposerControls, ComposerModelRow } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
-import { canSteerLiveDraft, resolveComposerEnterKeyIntent } from './enter-key-mode'
+import { canSteerLiveDraft } from './enter-key-mode'
+import { useComposerSendGestures } from './hooks/use-composer-send-gestures'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
 import { useAtCompletions } from './hooks/use-at-completions'
@@ -482,6 +483,16 @@ export function ChatBar({
     triggerKeyConsumedRef,
     triggerLoading
   } = useComposerTrigger({ at, draftRef, editorRef, emoji, recordUndoPoint, requestMainFocus, setComposerText, slash })
+
+  // The send gestures: the grace window, the press record, the hold threshold and
+  // the idle deadline. What a press MEANS is the policy's question; this owns the
+  // clocks (see composer-send-policy.ts).
+  const gestures = useComposerSendGestures({
+    busy,
+    editorRef,
+    ownerKey: activeQueueSessionKey,
+    submitDraft
+  })
 
   // Pull the live contentEditable text into draftRef + the AUI composer state
   // (which drives `hasComposerPayload` → the send button). Shared by the input
@@ -1004,7 +1015,9 @@ export function ChatBar({
       const trimmedEditorText = editorText.trim()
       const enterSends = $composerEnterSends.get()
 
-      const enterIntent = resolveComposerEnterKeyIntent({
+      // The shipped Enter mode owns the meaning of the key; the send preferences
+      // only answer the question in front of it (see composer-send-policy.ts).
+      const enterIntent = gestures.resolvePress({
         busy,
         canSteer: canSteerLiveDraft({
           attachmentCount: attachments.length,
@@ -1012,7 +1025,6 @@ export function ChatBar({
           busy,
           text: trimmedEditorText
         }),
-        enterSends,
         key: event.key,
         modKey: event.metaKey || event.ctrlKey,
         shiftKey: event.shiftKey
@@ -1023,6 +1035,28 @@ export function ChatBar({
       }
 
       event.preventDefault()
+
+      if (enterIntent === 'nothing') {
+        // The gate is on and no gesture claimed the press: it goes nowhere.
+        return
+      }
+
+      if (enterIntent === 'armSteer') {
+        // The first press of the steer pair. It breaks the line only when the user
+        // kept the line break on, the same rule a bare press follows.
+        if ($composerSendPrefs.get().enterNewline) {
+          event.currentTarget.ownerDocument.execCommand('insertLineBreak')
+          flushEditorToDraft(event.currentTarget)
+        }
+
+        return
+      }
+
+      if (enterIntent === 'deferPause') {
+        // The pause rule committed, but the press can still become a hold: the
+        // send waits for the key to come up (handleEditorKeyUp).
+        return
+      }
 
       if (enterIntent === 'newline') {
         // The edit a native Shift+Enter makes (its beforeinput banks the undo
@@ -1105,7 +1139,17 @@ export function ChatBar({
     }
   }
 
-  const handleEditorKeyUp = triggerKeyUpHandler(triggerKeyConsumedRef, refreshTrigger)
+  const onEditorKeyUp = triggerKeyUpHandler(triggerKeyConsumedRef, refreshTrigger)
+
+  const handleEditorKeyUp = (event: KeyboardEvent<HTMLDivElement>) => {
+    // A press the pause rule deferred commits when the key comes up: it can no
+    // longer become a hold, so nothing else was going to send it.
+    if (event.key === 'Enter') {
+      gestures.commitDeferredPause()
+    }
+
+    onEditorKeyUp()
+  }
 
   const {
     dragActive,

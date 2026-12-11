@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { mainComposerScope } from '@/store/composer'
-import { $composerEnterSends } from '@/store/composer-prefs'
+import { $composerEnterSends, setComposerEnterSends } from '@/store/composer-prefs'
 
 import type { QueueEditState } from './composer-utils'
 import type { useComposerBranch } from './hooks/use-composer-branch'
@@ -272,7 +272,7 @@ afterEach(() => {
   cleanup()
   queueCurrentDraftMock.mockClear()
   queueStateMock.queueEdit = null
-  $composerEnterSends.set(true)
+  setComposerEnterSends(true)
   mainComposerScope.clear()
 })
 
@@ -315,7 +315,7 @@ describe('ChatBar composer Enter mode', () => {
   })
 
   it('uses config-driven multiline mode: Enter inserts a newline and does not submit', () => {
-    $composerEnterSends.set(false)
+    setComposerEnterSends(false)
     const { editor, onSubmit } = renderChatBar()
 
     const execCommand = stubExecCommand(editor)
@@ -330,7 +330,7 @@ describe('ChatBar composer Enter mode', () => {
   })
 
   it('uses config-driven multiline mode: Cmd/Ctrl+Enter submits live DOM text', async () => {
-    $composerEnterSends.set(false)
+    setComposerEnterSends(false)
     const { editor, onSubmit } = renderChatBar()
 
     editor.textContent = 'send from multiline mode'
@@ -345,7 +345,7 @@ describe('ChatBar composer Enter mode', () => {
   })
 
   it('uses config-driven multiline mode: Cmd/Ctrl+Enter queues a normal prompt while busy', () => {
-    $composerEnterSends.set(false)
+    setComposerEnterSends(false)
     const { editor, onSteer, onSubmit } = renderChatBar({ busy: true })
 
     editor.textContent = 'follow up later'
@@ -357,7 +357,7 @@ describe('ChatBar composer Enter mode', () => {
   })
 
   it('uses config-driven multiline mode: Cmd/Ctrl+Enter executes slash commands immediately while busy', async () => {
-    $composerEnterSends.set(false)
+    setComposerEnterSends(false)
     const { editor, onSubmit } = renderChatBar({ busy: true })
 
     editor.textContent = '/help'
@@ -370,7 +370,7 @@ describe('ChatBar composer Enter mode', () => {
   })
 
   it('does not send or insert a newline when Enter confirms an IME composition', () => {
-    $composerEnterSends.set(false)
+    setComposerEnterSends(false)
     const { editor, onSubmit } = renderChatBar()
 
     fireEvent.compositionStart(editor)
@@ -382,7 +382,7 @@ describe('ChatBar composer Enter mode', () => {
   })
 
   it('uses config-driven multiline mode: Shift+Enter steers a live run when steerable', async () => {
-    $composerEnterSends.set(false)
+    setComposerEnterSends(false)
     const { editor, onSteer, onSubmit } = renderChatBar({ busy: true })
 
     editor.textContent = 'nudge'
@@ -393,7 +393,7 @@ describe('ChatBar composer Enter mode', () => {
   })
 
   it('keeps Shift+Enter as a newline while editing a queued prompt', () => {
-    $composerEnterSends.set(false)
+    setComposerEnterSends(false)
     queueStateMock.queueEdit = {
       attachments: [],
       draft: 'original queued prompt',

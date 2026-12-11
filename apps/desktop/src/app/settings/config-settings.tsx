@@ -45,6 +45,7 @@ import { PanelEmpty } from '../overlays/panel'
 import { AgentConfigFields } from './agent-config-fields'
 import { type ConfigSettingsDraft, ConfigSettingsDraftContext } from './config-draft'
 import { ConfigField } from './config-field'
+import { ComposerSendSettings } from './composer-send-settings'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
 import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation-route-row'
@@ -139,6 +140,9 @@ function useConfigSectionVisibility({
     showModelSettings: activeSectionId === 'model' && includesSubpage('main', 'auxiliary', 'moa'),
     showDesktopSettings: !hasOwner && activeSectionId === 'advanced' && includesSubpage('desktop'),
     showAttachments: !hasOwner && activeSectionId === 'chat' && includesSubpage('attachments'),
+    // The send behaviour owns the composer's whole Enter contract, so it renders
+    // its own panel on the same subpage the single `enter_sends` field lives on.
+    showSendBehavior: !hasOwner && activeSectionId === 'chat' && includesSubpage('behavior'),
     portalSafety,
     // Global Settings only. Classic's Privacy subpage carries the usage-stats switch; the redesign
     // draws Safety as one page, which carries it whatever subpage a link names.
@@ -456,7 +460,7 @@ function ConfigSettingsInner({
       : agentModel || subpage === undefined || configSubpageForField(activeSectionId, key) === subpage
   )
 
-  const { showModelSettings, showDesktopSettings, showAttachments, portalSafety, showSharedMetrics } =
+  const { showModelSettings, showDesktopSettings, showAttachments, showSendBehavior, portalSafety, showSharedMetrics } =
     useConfigSectionVisibility({ activeSectionId, agentModel, subpage, hasOwner: Boolean(owner) })
 
   // Deep-link target from the command palette (?field=<key>): scroll the row
@@ -695,6 +699,7 @@ function ConfigSettingsInner({
           <AttachmentSizeSetting />
         </SettingsCard>
       ) : null}
+      {showSendBehavior ? <ComposerSendSettings /> : null}
       {/* Shared metrics are two coupled opt-ins with a consent side effect, so they
           go through their own RPC rather than the generic field autosave. */}
       {showSharedMetrics ? <SharedMetricsSettings /> : null}

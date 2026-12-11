@@ -90,3 +90,8 @@ export {
  * for it by itself. One source of truth, one derived view.
  */
 export const $composerEnterSends = computed($composerSendPrefs, prefs => prefs.enterSends)
+
+/** Write the Enter mode alone. The settings panel and the tests both change one
+ *  key at a time; the record stays the single source of truth. */
+export const setComposerEnterSends = (enterSends: boolean) =>
+  $composerSendPrefs.set({ ...$composerSendPrefs.get(), enterSends })
