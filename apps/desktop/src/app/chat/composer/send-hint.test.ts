@@ -25,10 +25,13 @@ describe('composerSendHint', () => {
   })
 
   it('ships the guard with the two deliberate gestures already armed', () => {
-    // The enabled profile: an inert press, double tap and hold armed, and neither
-    // the guessed send nor the auto-send. This is what a user gets the moment the
-    // gate is switched on, so it is worth pinning.
-    expect(composerSendHint(prefs(), words)).toBe('tap Enter twice to send · hold Enter to send')
+    // The enabled profile: a press that breaks the line, double tap and hold armed,
+    // and neither the guessed send nor the auto-send. This is what a user gets the
+    // moment the gate is switched on, so it is worth pinning. The break is named
+    // because it is the default for that press (`enter_newline` true).
+    expect(composerSendHint(prefs(), words)).toBe(
+      'Enter starts a new line · tap Enter twice to send · hold Enter to send'
+    )
   })
 
   it('names the double tap, with the break spelled out when the press makes one', () => {
