@@ -267,7 +267,7 @@ export function normalizeComposerSendPrefs(value: unknown): ComposerSendPrefs {
     // Defaults OFF, unlike the gate itself: the shipped shape of the guard is an
     // inert press plus the two deliberate gestures, so switching the guard on
     // never introduces a line break the user did not ask for.
-    enterNewline: record.enterNewline === true,
+    enterNewline: record.enterNewline !== false,
     // ON while the gate is closed, because these are the two gestures a person
     // performs on purpose: the feature is useful the moment it is switched on.
     // They stay inert while `enterSends` is true, since the first press commits.
@@ -301,7 +301,7 @@ export function composerPrefsFromConfig(composer: unknown): ComposerSendPrefs {
 
   return normalizeComposerSendPrefs({
     enterSends: record.enter_sends !== false,
-    enterNewline: record.enter_newline === true,
+    enterNewline: record.enter_newline !== false,
     sendOnDoubleTap: record.send_on_double_tap !== false,
     sendOnHold: record.send_on_hold !== false,
     sendOnPause: record.send_on_pause === true,

@@ -18,7 +18,7 @@ COMPOSER_DEFAULTS = {
         # performs on purpose (double tap and hold). The send the app guesses
         # from a typing pause, and the auto-send, both stay off.
         "enter_sends": True,
-        "enter_newline": False,
+        "enter_newline": True,
         "send_on_double_tap": True,
         "send_on_hold": True,
         "send_on_pause": False,

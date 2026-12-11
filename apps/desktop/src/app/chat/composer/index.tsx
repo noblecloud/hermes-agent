@@ -54,6 +54,7 @@ import { ComposerControls, ComposerModelRow } from './controls'
 import { ComposerDirectiveActions } from './directive-actions'
 import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-affordance'
 import { canSteerLiveDraft } from './enter-key-mode'
+import { composerPressInput, type ComposerPressIntent } from './composer-send-policy'
 import { useComposerSendGestures } from './hooks/use-composer-send-gestures'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
@@ -117,6 +118,27 @@ import { VoiceActivity, VoicePlaybackActivity } from './voice-activity'
 /** Grid areas for the menu / input / controls row: one row when roomy, input
  *  above menu + controls when stacked, and one area per row once two touch-size
  *  controls no longer fit side by side. */
+/** The intents this feature adds to the Enter path, each of which consumes the
+ *  press. True when the intent is one of them; false means the caller continues.
+ *
+ * Kept outside ChatBar: the component is at its function-length cap, and this is
+ * a pure dispatch over the intent the policy already decided.
+ */
+function runSendPolicyIntent(
+  intent: ComposerPressIntent,
+  event: KeyboardEvent<HTMLDivElement>,
+  flushEditorToDraft: (editor: HTMLDivElement) => void
+): boolean {
+  if (intent === 'nothing') {
+    // The gate is on and no gesture claimed the press: it goes nowhere.
+    return true
+  }
+
+  // The pause rule committed, but the press can still become a hold: the send
+  // waits for the key to come up (handleEditorKeyUp).
+  return intent === 'deferPause'
+}
+
 function controlRowGridClass(singleColumn: boolean, stacked: boolean): string {
   if (singleColumn) {
     return 'grid-cols-[minmax(0,1fr)] gap-(--composer-row-gap) [grid-template-areas:"input"_"menu"_"controls"]'
@@ -484,19 +506,10 @@ export function ChatBar({
     triggerLoading
   } = useComposerTrigger({ at, draftRef, editorRef, emoji, recordUndoPoint, requestMainFocus, setComposerText, slash })
 
-  // The send gestures: the grace window, the press record, the hold threshold and
-  // the idle deadline. What a press MEANS is the policy's question; this owns the
-  // clocks (see composer-send-policy.ts).
-  const gestures = useComposerSendGestures({
-    busy,
-    editorRef,
-    ownerKey: activeQueueSessionKey,
-    submitDraft
-  })
+  const onEditorKeyUpBase = triggerKeyUpHandler(triggerKeyConsumedRef, refreshTrigger)
+  const gestures = useComposerSendGestures({ busy, editorRef, keyUpBase: onEditorKeyUpBase, ownerKey: activeQueueSessionKey, submitDraft })
 
-  // Pull the live contentEditable text into draftRef + the AUI composer state
-  // (which drives `hasComposerPayload` → the send button). Shared by the input
-  // and compositionend paths so committed IME text reaches state through either.
+  // Pull the live contentEditable text into draftRef + the AUI composer state.
   // A pending coalesced flush (rAF id). `composerPlainText` serializes the whole
   // editor (O(n)), so running it on every event during a burst — holding a key,
   // or holding Cmd+V into a growing editor — is O(n²) across the burst. The
@@ -1015,20 +1028,15 @@ export function ChatBar({
       const trimmedEditorText = editorText.trim()
       const enterSends = $composerEnterSends.get()
 
-      // The shipped Enter mode owns the meaning of the key; the send preferences
-      // only answer the question in front of it (see composer-send-policy.ts).
-      const enterIntent = gestures.resolvePress({
-        busy,
-        canSteer: canSteerLiveDraft({
+      // The shipped Enter mode owns the key; the prefs answer what sits in front of it.
+      const enterIntent = gestures.resolvePress(
+        composerPressInput(event, {
           attachmentCount: attachments.length,
           blocked: compacting || !!blockingPrompt || !!queueEdit || !onSteer,
           busy,
           text: trimmedEditorText
-        }),
-        key: event.key,
-        modKey: event.metaKey || event.ctrlKey,
-        shiftKey: event.shiftKey
-      })
+        })
+      )
 
       if (enterIntent === 'native') {
         return
@@ -1036,25 +1044,7 @@ export function ChatBar({
 
       event.preventDefault()
 
-      if (enterIntent === 'nothing') {
-        // The gate is on and no gesture claimed the press: it goes nowhere.
-        return
-      }
-
-      if (enterIntent === 'armSteer') {
-        // The first press of the steer pair. It breaks the line only when the user
-        // kept the line break on, the same rule a bare press follows.
-        if ($composerSendPrefs.get().enterNewline) {
-          event.currentTarget.ownerDocument.execCommand('insertLineBreak')
-          flushEditorToDraft(event.currentTarget)
-        }
-
-        return
-      }
-
-      if (enterIntent === 'deferPause') {
-        // The pause rule committed, but the press can still become a hold: the
-        // send waits for the key to come up (handleEditorKeyUp).
+      if (runSendPolicyIntent(enterIntent, event, flushEditorToDraft)) {
         return
       }
 
@@ -1139,17 +1129,6 @@ export function ChatBar({
     }
   }
 
-  const onEditorKeyUp = triggerKeyUpHandler(triggerKeyConsumedRef, refreshTrigger)
-
-  const handleEditorKeyUp = (event: KeyboardEvent<HTMLDivElement>) => {
-    // A press the pause rule deferred commits when the key comes up: it can no
-    // longer become a hold, so nothing else was going to send it.
-    if (event.key === 'Enter') {
-      gestures.commitDeferredPause()
-    }
-
-    onEditorKeyUp()
-  }
 
   const {
     dragActive,
@@ -1309,7 +1288,7 @@ export function ChatBar({
         onFocus={() => markActiveComposer(scope.target)}
         onInput={handleEditorInput}
         onKeyDown={handleEditorKeyDown}
-        onKeyUp={handleEditorKeyUp}
+        onKeyUp={gestures.handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
         ref={editorRef}

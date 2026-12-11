@@ -1,7 +1,7 @@
 import type { ComposerSendPrefs } from '@hermes/shared'
 
 import { composerEnterPressOwner, isComposerDoubleTap } from './enter-gesture'
-import { type ComposerEnterKeyIntent, resolveComposerEnterKeyIntent } from './enter-key-mode'
+import { canSteerLiveDraft, type ComposerEnterKeyIntent, resolveComposerEnterKeyIntent } from './enter-key-mode'
 
 /**
  * What one Enter press should do.
@@ -11,7 +11,7 @@ import { type ComposerEnterKeyIntent, resolveComposerEnterKeyIntent } from './en
  * same edit explicitly — the branch's `insertLineBreak` path — because the press
  * must be consumed before anything else can act on it.
  */
-export type ComposerPressIntent = ComposerEnterKeyIntent | 'armSteer' | 'deferPause' | 'nothing'
+export type ComposerPressIntent = ComposerEnterKeyIntent | 'deferPause' | 'nothing'
 
 export interface ComposerPressInput {
   /** A turn is running. */
@@ -32,15 +32,6 @@ export interface ComposerPressInput {
   graceHolding: boolean
 }
 
-/** How long the second Shift+Enter may follow the first and still steer.
- *
- * The double-tap send window is tuned for a fast typist completing a gesture they
- * started by accident; this one is a deliberate chord (shift held, two presses), so
- * it is longer. 700 ms covers a pause between the presses without letting a pair
- * minutes apart count.
- */
-export const STEER_DOUBLE_MS = 700
-
 /**
  * Resolve a press against the shipped Enter mode and the send preferences.
  *
@@ -57,10 +48,11 @@ export function resolveComposerPressIntent(input: ComposerPressInput): ComposerP
     return 'native'
   }
 
-  // The steer chord is a pair, and only in multiline-first: with the gate off,
-  // Shift+Enter is the branch's own binding and stays exactly as it is.
+  // Shift+Enter steers a live turn in multiline-first, exactly as this branch
+  // defines it: one press, because shift is already explicit. With the gate off,
+  // Shift+Enter is the editor's newline and this never fires.
   if (!prefs.enterSends && shiftKey && canSteer) {
-    return isComposerDoubleTap(now, input.lastEnterAt, STEER_DOUBLE_MS) ? 'steer' : 'armSteer'
+    return 'steer'
   }
 
   if (prefs.enterSends) {
@@ -111,4 +103,35 @@ export function resolveComposerPressIntent(input: ComposerPressInput): ComposerP
   }
 
   return prefs.enterNewline ? 'newline' : 'nothing'
+}
+
+export interface PressFacts {
+  attachmentCount: number
+  /** Compacting, a blocking prompt, a queued-turn edit, or no steer handler. */
+  blocked: boolean
+  busy: boolean
+  text: string
+}
+
+/** Everything the policy reads about this press, from the event and the draft.
+ *
+ * The composer holds these facts already; assembling them here keeps the keydown
+ * handler to one call, which is what its length budget allows.
+ */
+export function composerPressInput(
+  event: { metaKey: boolean; ctrlKey: boolean; key: string; shiftKey: boolean },
+  facts: PressFacts
+): Omit<ComposerPressInput, 'graceHolding' | 'lastEnterAt' | 'now' | 'prefs' | 'typedAt'> {
+  return {
+    busy: facts.busy,
+    canSteer: canSteerLiveDraft({
+      attachmentCount: facts.attachmentCount,
+      blocked: facts.blocked,
+      busy: facts.busy,
+      text: facts.text.trim()
+    }),
+    key: event.key,
+    modKey: event.metaKey || event.ctrlKey,
+    shiftKey: event.shiftKey
+  }
 }

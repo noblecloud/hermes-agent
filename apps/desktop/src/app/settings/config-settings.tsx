@@ -127,6 +127,15 @@ interface ConfigSettingsProps {
   importInputRef: React.RefObject<HTMLInputElement | null>
 }
 
+/** The send-behaviour panel, on the subpage that already carries `enter_sends`.
+ *
+ * Its own component so the branch that decides visibility does not land inside
+ * ConfigSettingsInner, which is at its complexity cap.
+ */
+function SendBehaviorSlot({ visible }: { visible: boolean }) {
+  return visible ? <ComposerSendSettings /> : null
+}
+
 function useConfigSectionVisibility({
   activeSectionId,
   agentModel,
@@ -699,7 +708,7 @@ function ConfigSettingsInner({
           <AttachmentSizeSetting />
         </SettingsCard>
       ) : null}
-      {showSendBehavior ? <ComposerSendSettings /> : null}
+      <SendBehaviorSlot visible={showSendBehavior} />
       {/* Shared metrics are two coupled opt-ins with a consent side effect, so they
           go through their own RPC rather than the generic field autosave. */}
       {showSharedMetrics ? <SharedMetricsSettings /> : null}

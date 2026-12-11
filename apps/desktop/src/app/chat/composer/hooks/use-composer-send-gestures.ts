@@ -5,7 +5,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { triggerHaptic } from '@/lib/haptics'
 import { $composerSendPrefs } from '@/store/composer-prefs'
 
-import { type ComposerPressIntent, resolveComposerPressIntent, STEER_DOUBLE_MS } from '../composer-send-policy'
+import { type ComposerPressIntent, resolveComposerPressIntent } from '../composer-send-policy'
 import { composerSendDelays } from '../enter-gesture'
 import { composerPlainText, renderComposerContents } from '../rich-editor'
 
@@ -69,6 +69,8 @@ interface Options {
   busy: boolean
   /** The live editor: the payload checks re-run against it when a timer fires. */
   editorRef: RefObject<HTMLDivElement | null>
+  /** The keyboard's base key-up (the trigger refresh), run after ours. */
+  keyUpBase: () => void
   /** The session a waiting send belongs to. A swap takes the window back. */
   ownerKey: null | string
   /** Commit the draft — the same submitDraft the keystroke path calls. */
@@ -99,6 +101,8 @@ export interface ComposerSendGestures {
    */
   resolvePress: (input: ResolvePressInput) => ComposerPressIntent
   sendGrace: ReturnType<typeof useComposerSendGrace>
+  /** The composer's key-up handler: ours, then the editor's own. */
+  handleEditorKeyUp: (event: import('react').KeyboardEvent<HTMLDivElement>) => void
 }
 
 /**
@@ -112,7 +116,7 @@ export interface ComposerSendGestures {
  * What a press MEANS is not decided here — `composer-send-policy.ts` answers that
  * against the shipped Enter mode; this owns only the clocks and the windows.
  */
-export function useComposerSendGestures({ busy, editorRef, ownerKey, submitDraft }: Options): ComposerSendGestures {
+export function useComposerSendGestures({ busy, editorRef, keyUpBase, ownerKey, submitDraft }: Options): ComposerSendGestures {
   // One record per composer instance, stable across renders and mutated in place:
   // the press is never a render concern, so nothing here may paint.
   const [press] = useState<ComposerPressState>(createPressState)
@@ -293,9 +297,7 @@ export function useComposerSendGestures({ busy, editorRef, ownerKey, submitDraft
         return intent
       }
 
-      // A completed steer pair clears the stamp, so the next press arms a new pair;
-      // the first press of a pair keeps its own window.
-      press.lastEnterAt = intent === 'steer' ? 0 : now
+      press.lastEnterAt = now
 
       // A press that can still become a hold must not have sent already: the hold
       // timer runs for a bare Enter whose gate is on, and the release cancels it.
@@ -335,6 +337,19 @@ export function useComposerSendGestures({ busy, editorRef, ownerKey, submitDraft
     submitDraft()
   }, [cancelEnterHold, press, sendGrace, submitDraft])
 
+  /** A press the pause rule deferred commits when the key comes up: it can no
+   *  longer become a hold, so nothing else was going to send it. */
+  const handleEditorKeyUp = useCallback(
+    (event: import('react').KeyboardEvent<HTMLDivElement>) => {
+      if (event.key === 'Enter') {
+        commitDeferredPause()
+      }
+
+      keyUpBase()
+    },
+    [commitDeferredPause, keyUpBase]
+  )
+
   return {
     armIdleSend,
     cancelEnterHold,
@@ -344,12 +359,10 @@ export function useComposerSendGestures({ busy, editorRef, ownerKey, submitDraft
     commitHeldEnter,
     noteCharacterKey,
     noteCompositionEnd,
+    handleEditorKeyUp,
     noteEditorInput,
     press,
     resolvePress,
     sendGrace
   }
 }
-
-/** The steer chord's window, re-exported so callers and tests share one number. */
-export { STEER_DOUBLE_MS }
